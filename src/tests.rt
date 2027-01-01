@@ -134,6 +134,10 @@ fn a_day_can_be_left_out() {
     // As Samoa did: from 10 hours behind to 14 ahead.
     let samoa = Zone::read(&file(&[(10 * DAY, 1)], &[(-36_000, 0, 0), (50_400, 0, 4)], NAMES, "<+14>-14")).unwrap();
     assert!(samoa.moments_of(10 * DAY - 36_001) == Moments::One(10 * DAY - 1) && samoa.moments_of(10 * DAY + 50_400) == Moments::One(10 * DAY));
+    // The largest offset that a file can have: 26 hours ahead, and then none.
+    let far = Zone::read(&file(&[(0, 1)], &[(93_600, 0, 0), (0, 0, 4)], NAMES, "UTC0")).unwrap();
+    assert!(far.moments_of(0) == Moments::Two(-93_600, 0) && far.moments_of(93_599) == Moments::Two(-1, 93_599));
+    assert!(far.moments_of(93_600) == Moments::One(93_600) && far.moments_of(-1) == Moments::One(-93_601));
     assert!(samoa.moments_of(10 * DAY) == Moments::None { before: 10 * DAY + 36_000, after: 10 * DAY - 50_400 });
 }
 
@@ -167,8 +171,10 @@ fn a_rule_has_offsets_of_its_own() {
     // Clocks that stand lower in "summer", as Ireland's do in winter.
     assert!(ruled("IST-1GMT0,M10.5.0,M3.5.0/1").at(YEAR_2024) == Local { offset: 0, is_summer: true, name: "GMT" });
     assert!(ruled("LMT0:01:15").at(0).offset == -75);
-    // A summer that never ends.
+    // A summer that never ends: the end of each year is the start of the next, and nothing changes.
     let always = ruled("XXX3EDT4,0/0,J365/23");
+    assert!(always.next_change(YEAR_2024).is_none() && always.next_change(YEAR_2025 - 1).is_none() && always.next_change(i64::MIN).is_none());
+    assert!(ruled("XXX3EDT4,0/0,J365/22").next_change(YEAR_2024 + 9 * DAY).is_some());
     for day in 0..800 {
         assert!(always.at(YEAR_2024 + day * DAY).name == "EDT" && always.at(YEAR_2025 + 3 * 3600 + day).name == "EDT");
     }

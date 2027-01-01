@@ -133,9 +133,9 @@ impl Zone {
 
     /// The moments at which clocks show a time, given as the seconds from 1970, 00:00, by the same clock.
     pub fn moments_of(&self, shown: i64) -> Moments {
-        // No offset is a day, so a day before and a day after stand on both sides of a change near it.
-        let first = self.at(shown.saturating_sub(DAY)).offset;
-        let second = self.at(shown.saturating_add(DAY)).offset;
+        // No offset is larger than this, so these two stand before and after every moment that can be meant.
+        let first = self.at(shown.saturating_sub(MAX_OFFSET)).offset;
+        let second = self.at(shown.saturating_add(MAX_OFFSET)).offset;
         let early = shown.saturating_sub(first as i64);
         let late = shown.saturating_sub(second as i64);
         let is_early = self.at(early).offset == first;
@@ -180,8 +180,6 @@ impl Zone {
         }
     }
 }
-
-const DAY: i64 = 86_400;
 
 /// The name that begins at a place and ends before a byte 0.
 fn name_at(names: &[u8], at: usize) -> Option<String> {

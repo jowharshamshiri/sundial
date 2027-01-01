@@ -81,17 +81,17 @@ mutant leap-early rules_name_days_in_three_ways rule.rt 'is_leap(year) && day >=
 mutant last-week rules_name_days_in_three_ways rule.rt 'if day >= end { day.wrapping_sub(7) } else { day }' 'day'
 mutant first-week rules_name_days_in_three_ways rule.rt '(week as i64).wrapping_sub(1)' '(week as i64)'
 mutant summer-hour rules_name_days_in_three_ways rule.rt 'offset.wrapping_sub(3600), rest)' 'offset, rest)'
-mutant end-offset a_time_is_shown_once_twice_or_never rule.rt '            let end = summer.end.in_year(year, summer.clock.offset);' '            let end = summer.end.in_year(year, self.standard.offset);'
+mutant end-offset a_time_is_shown_once_twice_or_never rule.rt '            let end = summer.end.in_year(year, summer.clock.offset);
+            if end <= moment' '            let end = summer.end.in_year(year, self.standard.offset);
+            if end <= moment'
 mutant next-end-offset rules_name_days_in_three_ways rule.rt '[summer.end.in_year(year, summer.clock.offset), summer' '[summer.end.in_year(year, self.standard.offset), summer'
 mutant own-summer a_rule_has_offsets_of_its_own rule.rt 'let clock = Clock { offset: east(offset)?, name: summer };' 'let clock = Clock { offset: standard.offset.saturating_add(3600), name: summer };'
 mutant minutes a_rule_has_offsets_of_its_own rule.rt 'for unit in [60i64, 1] {' 'for unit in [1i64, 60] {'
 mutant negative a_rule_has_offsets_of_its_own rule.rt 'Some((if is_negative { 0i64.wrapping_sub(seconds) } else { seconds }, rest))' 'Some((seconds, rest))'
 mutant never-ends a_rule_has_offsets_of_its_own rule.rt 'start >= last {' 'start > last {'
-mutant year-before a_rule_has_offsets_of_its_own rule.rt '        for near in [-1i64, 0, 1] {
-            let year = year.wrapping_add(near);
-            let end' '        for near in [0i64, 1] {
-            let year = year.wrapping_add(near);
-            let end'
+mutant year-before a_rule_has_offsets_of_its_own rule.rt '        let mut is_summer = false;
+        for near in [-1i64, 0, 1] {' '        let mut is_summer = false;
+        for near in [0i64, 1] {'
 mutant hours-most what_is_no_rule_is_refused rule.rt 'time(rest.strip_prefix('\''/'\'')?, 167)?' 'time(rest.strip_prefix('\''/'\'')?, 999)?'
 mutant offset-most what_is_no_rule_is_refused rule.rt 'let (offset, rest) = time(rest, 24)?;' 'let (offset, rest) = time(rest, 99)?;'
 mutant month-zero what_is_no_rule_is_refused rule.rt 'if month == 0 || week == 0 {' 'if week == 0 {'
@@ -99,6 +99,9 @@ mutant week-zero what_is_no_rule_is_refused rule.rt 'if month == 0 || week == 0 
 mutant day-zero what_is_no_rule_is_refused rule.rt '        if day == 0 {' '        if false {'
 mutant short-name what_is_no_rule_is_refused rule.rt 'if name.len() < 3 {' 'if name.len() < 1 {'
 mutant rest what_is_no_rule_is_refused rule.rt 'if rest.is_empty() { Some(Change { day, time }) } else { None }' 'Some(Change { day, time })'
+
+mutant all-year a_rule_has_offsets_of_its_own rule.rt 'if self.never_ends(summer, year) {' 'if false {'
+mutant far-offset a_day_can_be_left_out zone.rt 'self.at(shown.saturating_sub(MAX_OFFSET))' 'self.at(shown.saturating_sub(86_400))'
 
 # The calendar.
 mutant hundred years_far_away_have_rules_too calendar.rt '(year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)' 'true'

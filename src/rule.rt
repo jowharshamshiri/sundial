@@ -193,10 +193,26 @@ impl Rule {
         if is_summer { (&summer.clock, true) } else { (&self.standard, false) }
     }
 
+    /// Whether each summer ends at the moment when the next begins, so that clocks never change: RFC 9636 has summer time all year
+    /// written so.
+    fn never_ends(&self, summer: &Summer, year: i64) -> bool {
+        for near in [-1i64, 0, 1] {
+            let year = year.wrapping_add(near);
+            let end = summer.end.in_year(year, summer.clock.offset);
+            if end != summer.start.in_year(year.wrapping_add(1), self.standard.offset) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The first change after a moment.
     pub fn next(&self, moment: i64) -> Option<i64> {
         let summer = self.summer.as_ref()?;
         let year = year_of(moment.div_euclid(DAY));
+        if self.never_ends(summer, year) {
+            return None;
+        }
         let mut next: Option<i64> = None;
         for near in [-1i64, 0, 1] {
             let year = year.wrapping_add(near);

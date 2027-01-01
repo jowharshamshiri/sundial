@@ -40,7 +40,7 @@ and time, as if it stood at UTC: in Berlin in winter, the moment 0 is shown as 3
 - **`at`** gives how many seconds clocks are ahead of UTC at a moment, whether that is summer time, and the database's short name for it, as `CEST` or `+0330`.
 - **`moments_of`** is the way back. Most times come once. When clocks are put back an hour comes twice, and when they are put forward an hour is left out: then you
   get what the moment would be with the offset before the change, and with that after it.
-- **`next_change`** gives the next moment from which `at` gives something else.
+- **`next_change`** gives the next moment from which `at` gives something else, or `None` if there is none, as where summer time lasts all year.
 
 After the last change that a file lists, its rule for the years to come holds, and before the first the first clock does.
 
