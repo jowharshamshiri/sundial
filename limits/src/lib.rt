@@ -1,0 +1,37 @@
+// Copyright 2027 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of sundial. Its proof
+//! fails if sundial does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use sundial::{Local, Moments, Zone, ZoneError};
+
+pub fn read(file: &[u8]) -> Result<Zone, ZoneError> {
+    Zone::read(file)
+}
+
+pub fn told(error: ZoneError) -> String {
+    error.to_string()
+}
+
+pub fn summer(zone: &Zone, moment: i64) -> Option<String> {
+    let Local { is_summer, name, .. } = zone.at(moment);
+    if is_summer { Some(String::from(name)) } else { None }
+}
+
+pub fn next(zone: &Zone, moment: i64) -> Option<i64> {
+    zone.next_change(moment)
+}
+
+// README.md's example, as it stands there.
+
+/// The moment at which clocks show a time. A time that is left out is taken as far after the change as it says, and of two
+/// moments it is the first, as calendars do.
+pub fn moment_of(zone: &Zone, shown: i64) -> i64 {
+    match zone.moments_of(shown) {
+        Moments::One(moment) | Moments::Two(moment, _) | Moments::None { before: moment, .. } => moment,
+    }
+}

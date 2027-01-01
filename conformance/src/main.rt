@@ -1,0 +1,70 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compares sundial with what Node.js said of each zone, as record/record.js writes it:
+//!
+//!     conformance ZONES RECORDED
+//!
+//! ZONES is the folder with the compiled zones. Every moment is also taken there and back: the time that clocks show at it has to
+//! have it among its moments.
+
+#![dialect(Rust)]
+
+use sundial::{Moments, Zone};
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    let [_, zones, recorded] = arguments.as_slice() else { panic!("usage: conformance ZONES RECORDED") };
+    let recorded = std::fs::read_to_string(recorded).expect("RECORDED can be read");
+    let mut lines = recorded.lines();
+    let moments: Vec<i64> = lines.next().unwrap().split_once('\t').unwrap().1.split(' ').map(|m| m.parse().unwrap()).collect();
+    let (mut count, mut others, mut zones_read, mut changes) = (0, 0, 0, 0);
+    for line in lines {
+        let (name, offsets) = line.split_once('\t').unwrap();
+        let file = std::fs::read(format!("{zones}/{name}")).expect(name);
+        let zone = Zone::read(&file).unwrap_or_else(|error| panic!("{name}: {error}"));
+        zones_read += 1;
+        for (&moment, offset) in moments.iter().zip(offsets.split(' ')) {
+            let local = zone.at(moment);
+            count += 1;
+            if local.offset.to_string() != offset {
+                others += 1;
+                println!("{name}\t{moment}\t{offset}\t{}", local.offset);
+            }
+            check(name, &zone, moment);
+        }
+        // At each change until 2100, the second before and the second of it.
+        let mut moment = i64::MIN;
+        while let Some(next) = zone.next_change(moment) {
+            if next > 4_102_444_800 {
+                break;
+            }
+            assert!(next > moment, "{name}: a change after {moment} at {next}");
+            check(name, &zone, next - 1);
+            check(name, &zone, next);
+            let (before, after) = (zone.at(next - 1), zone.at(next));
+            assert!(before != after, "{name}: nothing changes at {next}");
+            let gap = after.offset - before.offset;
+            if gap > 0 {
+                let shown = next + before.offset as i64;
+                assert!(zone.moments_of(shown) == Moments::None { before: next, after: next - gap as i64 }, "{name}: a gap at {next}");
+            }
+            moment = next;
+            changes += 1;
+        }
+    }
+    println!("{zones_read} zones, {count} moments, {changes} changes, {others} with another offset");
+    if others > 0 {
+        std::process::exit(1);
+    }
+}
+
+fn check(name: &str, zone: &Zone, moment: i64) {
+    let shown = moment + zone.at(moment).offset as i64;
+    let found = match zone.moments_of(shown) {
+        Moments::One(one) => one == moment,
+        Moments::Two(one, other) => one < other && (one == moment || other == moment),
+        Moments::None { .. } => false,
+    };
+    assert!(found, "{name}: {moment} is not among {:?}", zone.moments_of(shown));
+}

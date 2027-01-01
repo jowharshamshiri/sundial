@@ -1,0 +1,215 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rule for the years after the last change that a file lists: POSIX's TZ, as `CET-1CEST,M3.5.0,M10.5.0/3`, with the hours
+//! that RFC 9636 adds, from -167 to 167.
+
+use crate::calendar::{DAY, days_to_month, days_to_year, is_leap, weekday, year_of};
+
+/// The day of a year on which clocks change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Day {
+    /// 1 to 365, where 29 February has no number.
+    WithoutLeap(u32),
+    /// 0 to 365.
+    Whole(u32),
+    /// The month, which week of it, where 5 is the last, and the day of the week from Sunday.
+    OfWeek(u32, u32, u32),
+}
+
+/// When clocks change in a year.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Change {
+    day: Day,
+    /// In seconds after the start of the day, by the clock as it was.
+    time: i64,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub struct Clock {
+    /// In seconds east of Greenwich.
+    pub offset: i32,
+    pub name: String,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+struct Summer {
+    clock: Clock,
+    start: Change,
+    end: Change,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub struct Rule {
+    pub standard: Clock,
+    summer: Option<Summer>,
+}
+
+/// Takes the digits at the start of a text, whose number is at most `most`.
+fn number(text: &str, most: u32) -> Option<(u32, &str)> {
+    let mut value: u32 = 0;
+    let mut count: usize = 0;
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        value = value.saturating_mul(10).saturating_add(byte.wrapping_sub(b'0') as u32);
+        count = count.saturating_add(1);
+    }
+    if count == 0 || value > most {
+        return None;
+    }
+    Some((value, text.get(count..)?))
+}
+
+/// Takes `+h:mm:ss`, of which all but the hours may be missing, and gives the seconds.
+fn time(text: &str, most_hours: u32) -> Option<(i64, &str)> {
+    let (is_negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (hours, mut rest) = number(text, most_hours)?;
+    let mut seconds = (hours as i64).wrapping_mul(3600);
+    for unit in [60i64, 1] {
+        if let Some(after) = rest.strip_prefix(':') {
+            let (value, after) = number(after, 59)?;
+            seconds = seconds.wrapping_add((value as i64).wrapping_mul(unit));
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    Some((if is_negative { 0i64.wrapping_sub(seconds) } else { seconds }, rest))
+}
+
+/// Takes the short name of a clock: letters, or anything between `<` and `>`.
+fn name(text: &str) -> Option<(String, &str)> {
+    let (name, rest) = match text.strip_prefix('<') {
+        Some(rest) => rest.split_once('>')?,
+        None => {
+            let mut count: usize = 0;
+            for &byte in text.as_bytes() {
+                if !byte.is_ascii_alphabetic() {
+                    break;
+                }
+                count = count.saturating_add(1);
+            }
+            (text.get(..count)?, text.get(count..)?)
+        }
+    };
+    if name.len() < 3 { None } else { Some((String::from(name), rest)) }
+}
+
+/// Reads `M10.5.0/3`, `J60` or `59`.
+fn change(text: &str) -> Option<Change> {
+    let (day, rest) = if let Some(rest) = text.strip_prefix('M') {
+        let (month, rest) = number(rest, 12)?;
+        let (week, rest) = number(rest.strip_prefix('.')?, 5)?;
+        let (weekday, rest) = number(rest.strip_prefix('.')?, 6)?;
+        if month == 0 || week == 0 {
+            return None;
+        }
+        (Day::OfWeek(month, week, weekday), rest)
+    } else if let Some(rest) = text.strip_prefix('J') {
+        let (day, rest) = number(rest, 365)?;
+        if day == 0 {
+            return None;
+        }
+        (Day::WithoutLeap(day), rest)
+    } else {
+        let (day, rest) = number(text, 365)?;
+        (Day::Whole(day), rest)
+    };
+    if rest.is_empty() {
+        return Some(Change { day, time: 7200 });
+    }
+    let (time, rest) = time(rest.strip_prefix('/')?, 167)?;
+    if rest.is_empty() { Some(Change { day, time }) } else { None }
+}
+
+/// A rule's offsets count west of Greenwich.
+fn east(seconds: i64) -> Option<i32> {
+    i32::try_from(0i64.wrapping_sub(seconds)).ok()
+}
+
+impl Change {
+    /// The moment of the change in a year, for clocks that are `offset` seconds east before it.
+    fn in_year(self, year: i64, offset: i32) -> i64 {
+        let first = days_to_year(year);
+        let day = match self.day {
+            Day::WithoutLeap(day) => {
+                let skips = is_leap(year) && day >= 60;
+                first.wrapping_add(day as i64).wrapping_sub(if skips { 0 } else { 1 })
+            }
+            Day::Whole(day) => first.wrapping_add(day as i64),
+            Day::OfWeek(month, week, wanted) => {
+                let start = first.wrapping_add(days_to_month(month, is_leap(year)));
+                let end = first.wrapping_add(days_to_month(month.saturating_add(1), is_leap(year)));
+                let to_first = (wanted as i64).wrapping_sub(weekday(start)).rem_euclid(7);
+                let day = start.wrapping_add(to_first).wrapping_add((week as i64).wrapping_sub(1).wrapping_mul(7));
+                if day >= end { day.wrapping_sub(7) } else { day }
+            }
+        };
+        day.wrapping_mul(DAY).wrapping_add(self.time).wrapping_sub(offset as i64)
+    }
+}
+
+impl Rule {
+    pub fn parse(text: &str) -> Option<Rule> {
+        let (standard, rest) = name(text)?;
+        let (offset, rest) = time(rest, 24)?;
+        let standard = Clock { offset: east(offset)?, name: standard };
+        if rest.is_empty() {
+            return Some(Rule { standard, summer: None });
+        }
+        let (summer, rest) = name(rest)?;
+        let (offset, rest) = if rest.starts_with(',') { (offset.wrapping_sub(3600), rest) } else { time(rest, 24)? };
+        let clock = Clock { offset: east(offset)?, name: summer };
+        let (start, end) = rest.strip_prefix(',')?.split_once(',')?;
+        Some(Rule { standard, summer: Some(Summer { clock, start: change(start)?, end: change(end)? }) })
+    }
+
+    /// The clock at a moment, and whether it is that of summer.
+    pub fn at(&self, moment: i64) -> (&Clock, bool) {
+        let Some(summer) = &self.summer else { return (&self.standard, false) };
+        let year = year_of(moment.div_euclid(DAY));
+        // The last change before the moment, which can be in the year before, or by the clock in the year after.
+        let mut last = i64::MIN;
+        let mut is_summer = false;
+        for near in [-1i64, 0, 1] {
+            let year = year.wrapping_add(near);
+            let end = summer.end.in_year(year, summer.clock.offset);
+            if end <= moment && end > last {
+                last = end;
+                is_summer = false;
+            }
+            // Of two at one moment the start counts: a summer that ends when the next begins never ends.
+            let start = summer.start.in_year(year, self.standard.offset);
+            if start <= moment && start >= last {
+                last = start;
+                is_summer = true;
+            }
+        }
+        if is_summer { (&summer.clock, true) } else { (&self.standard, false) }
+    }
+
+    /// The first change after a moment.
+    pub fn next(&self, moment: i64) -> Option<i64> {
+        let summer = self.summer.as_ref()?;
+        let year = year_of(moment.div_euclid(DAY));
+        let mut next: Option<i64> = None;
+        for near in [-1i64, 0, 1] {
+            let year = year.wrapping_add(near);
+            for change in [summer.end.in_year(year, summer.clock.offset), summer.start.in_year(year, self.standard.offset)] {
+                let is_sooner = match next {
+                    Some(found) => change < found,
+                    None => true,
+                };
+                if change > moment && is_sooner {
+                    next = Some(change);
+                }
+            }
+        }
+        next
+    }
+}

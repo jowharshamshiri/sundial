@@ -1,0 +1,230 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tests on files that they make themselves. conformance/ has those on the database's zones.
+
+use crate::{Local, Moments, Zone, ZoneError};
+
+/// A file with changes, each with the number of its clock, clocks as offset, summer and place of the name, names and a rule.
+#[partial]
+fn file(changes: &[(i64, u8)], clocks: &[(i32, u8, u8)], names: &[u8], rule: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    // The first part, for old readers, has one clock and one change, which nobody reads.
+    head(&mut out, b'2', 0, 1, 1, 4);
+    out.extend_from_slice(&[0; 4 + 1 + 6 + 4]);
+    head(&mut out, b'2', 0, count(changes.len()), count(clocks.len()), count(names.len()));
+    for &(time, _) in changes {
+        out.extend_from_slice(&time.to_be_bytes());
+    }
+    for &(_, clock) in changes {
+        out.push(clock);
+    }
+    for &(offset, is_summer, name) in clocks {
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.push(is_summer);
+        out.push(name);
+    }
+    out.extend_from_slice(names);
+    out.push(b'\n');
+    out.extend_from_slice(rule.as_bytes());
+    out.push(b'\n');
+    out
+}
+
+#[partial]
+fn count(length: usize) -> u32 {
+    u32::try_from(length).unwrap()
+}
+
+#[partial]
+fn head(out: &mut Vec<u8>, version: u8, leaps: u32, changes: u32, clocks: u32, names: u32) {
+    out.extend_from_slice(b"TZif");
+    out.push(version);
+    out.extend_from_slice(&[0; 15]);
+    for count in [0, 0, leaps, changes, clocks, names] {
+        out.extend_from_slice(&count.to_be_bytes());
+    }
+}
+
+const NAMES: &[u8] = b"LMT\0CET\0CEST\0";
+
+/// A town that had its own time until 1,000, and then one and two hours, with a rule.
+#[partial]
+fn town() -> Zone {
+    Zone::read(&file(&[(1000, 1), (2000, 2), (3000, 2), (4000, 1)], &[(500, 0, 0), (3600, 0, 4), (7200, 1, 8)], NAMES,
+        "CET-1CEST,M3.5.0,M10.5.0/3")).unwrap()
+}
+
+/// A zone with a rule alone.
+#[partial]
+fn ruled(rule: &str) -> Zone {
+    Zone::read(&file(&[], &[(0, 0, 0)], NAMES, rule)).unwrap()
+}
+
+/// 1 January 2024, 00:00 UTC, which begins a leap year.
+const YEAR_2024: i64 = 1_704_067_200;
+const YEAR_2025: i64 = 1_735_689_600;
+const DAY: i64 = 86_400;
+
+/// The moments until `end` at which a zone changes, from `start` on, each in seconds after `start`.
+#[partial]
+fn changes(zone: &Zone, start: i64, end: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut moment = start.wrapping_sub(1);
+    while let Some(next) = zone.next_change(moment) {
+        if next > end || out.len() > 9 {
+            break;
+        }
+        out.push(next.wrapping_sub(start));
+        moment = next;
+    }
+    out
+}
+
+#[test]
+#[partial]
+fn a_clock_holds_from_its_change_to_the_next() {
+    let town = town();
+    assert!(town.at(999) == Local { offset: 500, is_summer: false, name: "LMT" } && town.at(i64::MIN).name == "LMT");
+    assert!(town.at(1000) == Local { offset: 3600, is_summer: false, name: "CET" } && town.at(1999).offset == 3600);
+    assert!(town.at(2000) == Local { offset: 7200, is_summer: true, name: "CEST" } && town.at(3999).name == "CEST");
+    // The rule holds from the last change on: 1 January 1970 is in winter.
+    assert!(town.at(4000).name == "CET" && town.at(YEAR_2024 + 180 * DAY).name == "CEST");
+}
+
+#[test]
+#[partial]
+fn without_a_rule_the_last_clock_stays() {
+    let zone = Zone::read(&file(&[(1000, 1)], &[(0, 0, 0), (3600, 0, 4)], NAMES, "")).unwrap();
+    assert!(zone.at(i64::MAX).offset == 3600 && zone.at(0).offset == 0 && zone.next_change(1000).is_none());
+    assert!(Zone::read(&file(&[], &[(60, 0, 4)], NAMES, "")).unwrap().at(0).name == "CET");
+}
+
+#[test]
+#[partial]
+fn a_change_is_what_changes_something() {
+    let town = town();
+    assert!(town.next_change(i64::MIN) == Some(1000) && town.next_change(1000) == Some(2000) && town.next_change(1999) == Some(2000));
+    // At 3000 the file lists the clock that it has already.
+    assert!(town.next_change(2000) == Some(4000));
+    // 29 March 1970, 01:00 UTC.
+    assert!(town.next_change(4000) == Some(87 * DAY + 3600) && town.next_change(YEAR_2024) == Some(YEAR_2024 + 90 * DAY + 3600));
+}
+
+#[test]
+#[partial]
+fn a_time_is_shown_once_twice_or_never() {
+    let berlin = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    // 31 March 2024, 01:00 UTC: 02:00 becomes 03:00.
+    let start = YEAR_2024 + 90 * DAY + 3600;
+    assert!(berlin.at(start - 1).offset == 3600 && berlin.at(start).offset == 7200);
+    assert!(berlin.moments_of(start + 3599) == Moments::One(start - 1) && berlin.moments_of(start + 7200) == Moments::One(start));
+    assert!(berlin.moments_of(start + 3600) == Moments::None { before: start, after: start - 3600 });
+    assert!(berlin.moments_of(start + 7199) == Moments::None { before: start + 3599, after: start - 1 });
+    // 27 October 2024, 01:00 UTC: 03:00 becomes 02:00.
+    let end = YEAR_2024 + 300 * DAY + 3600;
+    assert!(berlin.moments_of(end + 3600) == Moments::Two(end - 3600, end) && berlin.moments_of(end + 7199) == Moments::Two(end - 1, end + 3599));
+    assert!(berlin.moments_of(end + 3599) == Moments::One(end - 3601) && berlin.moments_of(end + 7200) == Moments::One(end + 3600));
+    assert!(matches!(berlin.moments_of(i64::MAX), Moments::One(_)) && matches!(berlin.moments_of(i64::MIN), Moments::One(_)));
+}
+
+#[test]
+#[partial]
+fn a_day_can_be_left_out() {
+    // As Samoa did: from 10 hours behind to 14 ahead.
+    let samoa = Zone::read(&file(&[(10 * DAY, 1)], &[(-36_000, 0, 0), (50_400, 0, 4)], NAMES, "<+14>-14")).unwrap();
+    assert!(samoa.moments_of(10 * DAY - 36_001) == Moments::One(10 * DAY - 1) && samoa.moments_of(10 * DAY + 50_400) == Moments::One(10 * DAY));
+    assert!(samoa.moments_of(10 * DAY) == Moments::None { before: 10 * DAY + 36_000, after: 10 * DAY - 50_400 });
+}
+
+#[test]
+#[partial]
+fn rules_name_days_in_three_ways() {
+    let hours = |rule: &str, year: i64, end: i64| changes(&ruled(rule), year, end);
+    // The second Sunday of March and the first of November, at 02:00 by the clock as it was.
+    assert!(hours("EST5EDT,M3.2.0,M11.1.0", YEAR_2024, YEAR_2025).as_slice() == &[69 * DAY + 7 * 3600, 307 * DAY + 6 * 3600]);
+    // Day 60 is 1 March with J in each year, and without it 29 February or 1 March, counted from 0.
+    assert!(hours("AAA0BBB,J60/0,J365/0", YEAR_2024, YEAR_2025).as_slice() == &[60 * DAY, 365 * DAY - 3600]);
+    assert!(hours("AAA0BBB,J59/0,J60/1", YEAR_2024, YEAR_2025).as_slice() == &[58 * DAY, 60 * DAY]);
+    assert!(hours("AAA0BBB,59/0,60/1", YEAR_2024, YEAR_2025).as_slice() == &[59 * DAY, 60 * DAY]);
+    assert!(hours("AAA0BBB,J60/0,J365/0", YEAR_2025, YEAR_2025 + 365 * DAY).as_slice() == &[59 * DAY, 364 * DAY - 3600]);
+    // The fourth Saturday of January and the last Friday of December. February 2025 has four Thursdays, and the fifth is the last.
+    assert!(hours("AAA0BBB,M1.4.6/0,M12.5.5/0", YEAR_2024, YEAR_2025).as_slice() == &[26 * DAY, 361 * DAY - 3600]);
+    assert!(hours("AAA0BBB,M2.5.4/0,M3.1.1/1", YEAR_2025, YEAR_2025 + 365 * DAY).as_slice() == &[57 * DAY, 61 * DAY]);
+}
+
+#[test]
+#[partial]
+fn a_rule_has_offsets_of_its_own() {
+    // Half an hour of summer time, hours beyond a day and before it, and names between brackets.
+    let howe = ruled("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0");
+    assert!(howe.at(YEAR_2024) == Local { offset: 39_600, is_summer: true, name: "+11" });
+    assert!(howe.at(YEAR_2024 + 180 * DAY) == Local { offset: 37_800, is_summer: false, name: "+1030" });
+    let nuuk = ruled("<-02>2<-01>,M3.5.0/-1,M10.5.0/0");
+    assert!(changes(&nuuk, YEAR_2024, YEAR_2025).as_slice() == &[90 * DAY + 3600, 300 * DAY + 3600]);
+    let gaza = ruled("EET-2EEST,M3.4.4/50,M10.4.4/50");
+    assert!(changes(&gaza, YEAR_2025, YEAR_2025 + 365 * DAY).as_slice() == &[87 * DAY, 297 * DAY - 3600]);
+    // Clocks that stand lower in "summer", as Ireland's do in winter.
+    assert!(ruled("IST-1GMT0,M10.5.0,M3.5.0/1").at(YEAR_2024) == Local { offset: 0, is_summer: true, name: "GMT" });
+    assert!(ruled("LMT0:01:15").at(0).offset == -75);
+    // A summer that never ends.
+    let always = ruled("XXX3EDT4,0/0,J365/23");
+    for day in 0..800 {
+        assert!(always.at(YEAR_2024 + day * DAY).name == "EDT" && always.at(YEAR_2025 + 3 * 3600 + day).name == "EDT");
+    }
+}
+
+#[test]
+#[partial]
+fn years_far_away_have_rules_too() {
+    let berlin = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    // 400 years are a whole number of weeks.
+    let era = 146_097 * DAY;
+    let start = YEAR_2024 + 90 * DAY + 3600;
+    for count in [-5000i64, -5, -1, 1, 5000] {
+        let start = start.wrapping_add(era.wrapping_mul(count));
+        assert!(berlin.at(start.wrapping_sub(1)).offset == 3600 && berlin.at(start).offset == 7200);
+    }
+    // 1900 had no 29 February, and 2000 had: 1 March by the day of the year.
+    let first = ruled("AAA0BBB,J60/0,J365/0");
+    assert!(first.next_change(-2_208_988_800) == Some(-2_208_988_800 + 59 * DAY) && first.next_change(946_684_800) == Some(946_684_800 + 60 * DAY));
+    let _ = (berlin.at(i64::MIN), berlin.at(i64::MAX), berlin.next_change(i64::MAX), berlin.next_change(i64::MIN));
+}
+
+#[test]
+#[partial]
+fn what_is_no_rule_is_refused() {
+    for rule in ["C", "CE-1", "CET", "CET-1CEST", "CET-1CEST,M3.5.0", "CET-1CEST,M3.5.0,M10.5.0/", "CET-1CEST,M13.5.0,M10.5.0",
+        "CET-1CEST,M0.5.0,M10.5.0", "CET-1CEST,M3.6.0,M10.5.0", "CET-1CEST,M3.0.0,M10.5.0", "CET-1CEST,M3.5.7,M10.5.0",
+        "CET-1CEST,J0,J5", "CET-1CEST,J366,J5", "CET-1CEST,366,5", "CET-25", "CET-1:60", "CET-1CEST,M3.5.0/168,M10.5.0", "<CET-1",
+        "CET-1CEST,M3.5.0,M10.5.0 ", "CET-1CEST,M3.5.0,M10.5.0/3x", "CET-1 ", "CET-1CEST,M3.5.0,M10.5.0,1", "é-1"] {
+        assert!(matches!(Zone::read(&file(&[], &[(0, 0, 0)], NAMES, rule)), Err(ZoneError::InvalidRule)), "{rule}");
+    }
+}
+
+#[test]
+#[partial]
+fn what_is_no_zone_is_refused() {
+    let good = file(&[(1000, 1)], &[(0, 0, 0), (3600, 0, 4)], NAMES, "CET-1");
+    assert!(Zone::read(&good).is_ok());
+    assert!(matches!(Zone::read(b""), Err(ZoneError::NotAZone)) && matches!(Zone::read(b"TZjf"), Err(ZoneError::NotAZone)));
+    for end in 4..good.len() {
+        assert!(Zone::read(good.get(..end).unwrap()).is_err(), "{end}");
+    }
+    let mut old = good.clone();
+    *old.get_mut(4).unwrap() = 0;
+    assert!(matches!(Zone::read(&old), Err(ZoneError::TooOld)));
+    let damaged = |changes: &[(i64, u8)], clocks: &[(i32, u8, u8)], names: &[u8]| {
+        matches!(Zone::read(&file(changes, clocks, names, "CET-1")), Err(ZoneError::Damaged))
+    };
+    assert!(damaged(&[], &[], NAMES) && damaged(&[(1, 1)], &[(0, 0, 0)], NAMES));
+    assert!(damaged(&[(2, 0), (1, 0)], &[(0, 0, 0)], NAMES) && damaged(&[(1, 0), (1, 0)], &[(0, 0, 0)], NAMES));
+    assert!(damaged(&[], &[(0, 0, 13)], NAMES) && damaged(&[], &[(0, 0, 0)], b"CET") && damaged(&[], &[(0, 0, 0)], b"C\x01T\0"));
+    assert!(damaged(&[], &[(93_601, 0, 0)], NAMES) && damaged(&[], &[(-93_601, 0, 0)], NAMES));
+    assert!(Zone::read(&file(&[], &[(-93_600, 0, 0)], NAMES, "CET-1")).is_ok());
+    let mut leaps = Vec::new();
+    head(&mut leaps, b'2', 0, 0, 0, 0);
+    head(&mut leaps, b'2', 1, 0, 1, 4);
+    assert!(matches!(Zone::read(&leaps), Err(ZoneError::LeapSeconds)));
+    assert!(ZoneError::Damaged.to_string() == "the time zone's file is damaged");
+}

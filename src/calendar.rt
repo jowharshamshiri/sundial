@@ -1,0 +1,56 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Gregorian calendar, in days from 1 January 1970.
+
+pub const DAY: i64 = 86_400;
+
+/// The days from 1 January 1970 to 1 January of a year.
+pub fn days_to_year(year: i64) -> i64 {
+    let before = year.wrapping_sub(1);
+    year.wrapping_sub(1970).wrapping_mul(365).wrapping_add(before.div_euclid(4)).wrapping_sub(before.div_euclid(100))
+        .wrapping_add(before.div_euclid(400)).wrapping_sub(477)
+}
+
+pub fn is_leap(year: i64) -> bool {
+    year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
+}
+
+/// The year that a day is in.
+pub fn year_of(day: i64) -> i64 {
+    // 400 years have 146,097 days, so this is the year or the one beside it.
+    let near = day.wrapping_mul(400).div_euclid(146_097).wrapping_add(1970);
+    if days_to_year(near) > day {
+        near.wrapping_sub(1)
+    } else if days_to_year(near.wrapping_add(1)) <= day {
+        near.wrapping_add(1)
+    } else {
+        near
+    }
+}
+
+/// The days from the first of a year to the first of a month, 1 to 12.
+pub fn days_to_month(month: u32, is_leap: bool) -> i64 {
+    let days = match month {
+        0 | 1 => 0,
+        2 => 31,
+        3 => 59,
+        4 => 90,
+        5 => 120,
+        6 => 151,
+        7 => 181,
+        8 => 212,
+        9 => 243,
+        10 => 273,
+        11 => 304,
+        12 => 334,
+        _ => 365,
+    };
+    if is_leap && month > 2 { days + 1 } else { days }
+}
+
+/// The day of the week, 0 for Sunday.
+pub fn weekday(day: i64) -> i64 {
+    // 1 January 1970 was a Thursday.
+    day.wrapping_add(4).rem_euclid(7)
+}

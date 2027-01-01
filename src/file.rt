@@ -1,0 +1,86 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The form of a file: TZif (RFC 9636). Its first part has times of 32 bits for old readers, and is skipped. Every number has
+//! its highest byte first.
+
+use crate::error::ZoneError;
+
+/// Reads a file from the front.
+#[derive(Drop)]
+pub struct Reader<'a> {
+    pub rest: &'a [u8],
+}
+
+/// How many there are of each thing in a part.
+#[derive(Clone, Copy)]
+pub struct Counts {
+    pub universal: usize,
+    pub standard: usize,
+    pub leaps: usize,
+    pub changes: usize,
+    pub clocks: usize,
+    pub name_bytes: usize,
+}
+
+/// The size of a head.
+const HEAD: usize = 44;
+
+impl<'a> Reader<'a> {
+    pub fn take(&mut self, count: usize) -> Result<&'a [u8], ZoneError> {
+        let (Some(taken), Some(rest)) = (self.rest.get(..count), self.rest.get(count..)) else { return Err(ZoneError::Damaged) };
+        self.rest = rest;
+        Ok(taken)
+    }
+
+    /// The head of a part, with the version that it gives.
+    pub fn head(&mut self) -> Result<(u8, Counts), ZoneError> {
+        if !self.rest.starts_with(b"TZif") {
+            return Err(ZoneError::NotAZone);
+        }
+        let head = self.take(HEAD)?;
+        let version = head.get(4).copied().unwrap_or(0);
+        let count = |at: usize| unsigned(head.get(at..at.saturating_add(4)).unwrap_or(&[]));
+        let counts = Counts {
+            universal: count(20),
+            standard: count(24),
+            leaps: count(28),
+            changes: count(32),
+            clocks: count(36),
+            name_bytes: count(40),
+        };
+        Ok((version, counts))
+    }
+
+    /// Skips a part whose times have `width` bytes.
+    pub fn skip(&mut self, counts: Counts, width: usize) -> Result<(), ZoneError> {
+        for (count, size) in [(counts.changes, width.saturating_add(1)), (counts.clocks, 6), (counts.name_bytes, 1),
+            (counts.leaps, width.saturating_add(4)), (counts.standard, 1), (counts.universal, 1)] {
+            self.take(count.saturating_mul(size))?;
+        }
+        Ok(())
+    }
+}
+
+/// A number of up to 4 bytes without a sign.
+fn unsigned(bytes: &[u8]) -> usize {
+    let mut value: usize = 0;
+    for &byte in bytes {
+        value = value.wrapping_mul(256).wrapping_add(byte as usize);
+    }
+    value
+}
+
+/// A number with a sign, of 4 or 8 bytes.
+pub fn signed(bytes: &[u8]) -> i64 {
+    let mut value: i64 = 0;
+    let mut is_first = true;
+    for &byte in bytes {
+        if is_first && byte >= 128 {
+            value = -1;
+        }
+        is_first = false;
+        value = value.wrapping_mul(256).wrapping_add(byte as i64);
+    }
+    value
+}

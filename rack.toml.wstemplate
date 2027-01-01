@@ -1,0 +1,11 @@
+schema = 1
+name = "sundial"
+kind = "lib"
+version = "{{ project.version }}"
+toolchain = "0.33.440"
+const-eval = true
+description = "Time zones: what a clock shows at a moment, and the moments at which it shows a time, from IANA's compiled time zone files (TZif, RFC 9636)"
+homepage = "https://github.com/jowharshamshiri/sundial"
+license = "Apache-2.0"
+
+[dependencies]

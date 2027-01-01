@@ -1,0 +1,16 @@
+-- Copyright 2026 The sundial contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loop invariants and measures. Loops over a list need none.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.sundial.crate.given as given
+from RattleGenerated.Prelude use length, ◌-◌, ◌≤◌
+
+abbrev pub zone-impl-Zone-at {𝓁} : given.zone-impl-Zone-at-given {𝓁, _}
+zone-impl-Zone-at = record {
+  loop-low = λ now. now.high ≤ length now.self.now.changes;
+  loop-low-measure = λ now. now.high - now.low;
+}

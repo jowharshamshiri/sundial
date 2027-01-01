@@ -1,0 +1,38 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What can be wrong with a file.
+
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// Why a file is no time zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneError {
+    /// It does not begin as a compiled time zone.
+    NotAZone,
+    /// It is of the first version, which has no times after 2037.
+    TooOld,
+    /// It breaks off, or its numbers contradict each other.
+    Damaged,
+    /// It counts leap seconds, as the files of the folder `right` do.
+    LeapSeconds,
+    /// Its last line is no rule for the years to come.
+    InvalidRule,
+}
+
+impl Display for ZoneError {
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ZoneError::NotAZone => "this is no compiled time zone",
+            ZoneError::TooOld => "the time zone's file is of version 1",
+            ZoneError::Damaged => "the time zone's file is damaged",
+            ZoneError::LeapSeconds => "the time zone's file counts leap seconds",
+            ZoneError::InvalidRule => "the time zone's file has an invalid rule for later years",
+        })
+    }
+}
+
+impl Error for ZoneError {}

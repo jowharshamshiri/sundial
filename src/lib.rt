@@ -1,0 +1,26 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Time zones: how far clocks are from UTC at a moment, and the moments at which they show a time. A zone is read from a file of
+//! IANA's Time Zone Database as its compiler writes it (TZif, RFC 9636).
+//!
+//! A moment is a number of seconds since 1 January 1970, 00:00 UTC, without leap seconds. What a clock shows is the same number for
+//! the clock's own date and time, as if it stood at UTC.
+//!
+//! Every function ends, does not panic and stays in bounds, on any file and any number. That the answers are right is tested and not
+//! proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calendar;
+mod error;
+mod file;
+mod rule;
+mod zone;
+
+pub use error::ZoneError;
+pub use zone::{Local, Moments, Zone};
+
+#[cfg(test)]
+mod tests;

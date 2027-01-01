@@ -1,0 +1,199 @@
+// Copyright 2026 The sundial contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A zone, and what it answers.
+
+use crate::error::ZoneError;
+use crate::file::{Reader, signed};
+use crate::rule::Rule;
+
+/// How clocks stand in some place, at every time.
+#[derive(Drop)]
+pub struct Zone {
+    /// The moments when clocks change, in order, each with the number of the clock from then on.
+    changes: Vec<(i64, usize)>,
+    clocks: Vec<Clock>,
+    /// For the time after the last change. Without one it stays as it is then.
+    rule: Option<Rule>,
+}
+
+#[derive(Drop)]
+struct Clock {
+    offset: i32,
+    is_summer: bool,
+    name: String,
+}
+
+/// How clocks stand at a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local<'a> {
+    /// How many seconds they are ahead of UTC: 3600 for Berlin in winter, and below 0 west of Greenwich.
+    pub offset: i32,
+    /// Whether that is a time of the year for which they were put to another time than the standard.
+    pub is_summer: bool,
+    /// The database's short name for it, as `CET`, or the offset, as `+0330`.
+    pub name: &'a str,
+}
+
+/// The moments at which clocks show a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moments {
+    /// One, as almost always.
+    One(i64),
+    /// Two, since clocks were put back: the earlier and the later.
+    Two(i64, i64),
+    /// None, since clocks were put forward over it: what the moment would be with the offset before, and with that after.
+    None { before: i64, after: i64 },
+}
+
+/// The most that an offset can be, in seconds: a day and two hours (RFC 9636, §3.2).
+const MAX_OFFSET: i64 = 93_600;
+
+impl Zone {
+    /// Reads a compiled time zone of version 2 or later, as `zic` writes it.
+    pub fn read(file: &[u8]) -> Result<Zone, ZoneError> {
+        let mut reader = Reader { rest: file };
+        let (version, counts) = reader.head()?;
+        if version < b'2' {
+            return Err(ZoneError::TooOld);
+        }
+        reader.skip(counts, 4)?;
+        let (_, counts) = reader.head()?;
+        if counts.leaps > 0 {
+            return Err(ZoneError::LeapSeconds);
+        }
+        let times = reader.take(counts.changes.saturating_mul(8))?;
+        let numbers = reader.take(counts.changes)?;
+        let clocks_read = reader.take(counts.clocks.saturating_mul(6))?;
+        let names = reader.take(counts.name_bytes)?;
+        reader.take(counts.standard)?;
+        reader.take(counts.universal)?;
+
+        let mut clocks = Vec::new();
+        for clock in clocks_read.chunks(6) {
+            let [_, _, _, _, is_summer, name] = clock else { return Err(ZoneError::Damaged) };
+            let offset = signed(clock.get(..4).unwrap_or(&[]));
+            if offset > MAX_OFFSET || offset < 0i64.wrapping_sub(MAX_OFFSET) {
+                return Err(ZoneError::Damaged);
+            }
+            clocks.push(Clock {
+                offset: i32::try_from(offset).unwrap_or(0),
+                is_summer: *is_summer != 0,
+                name: name_at(names, *name as usize).ok_or(ZoneError::Damaged)?,
+            });
+        }
+        if clocks.is_empty() {
+            return Err(ZoneError::Damaged);
+        }
+        let mut changes: Vec<(i64, usize)> = Vec::new();
+        for (time, &number) in times.chunks(8).zip(numbers) {
+            let time = signed(time);
+            let is_late = match changes.last() {
+                Some(last) => last.0 < time,
+                None => true,
+            };
+            if !is_late || number as usize >= clocks.len() {
+                return Err(ZoneError::Damaged);
+            }
+            changes.push((time, number as usize));
+        }
+        // The rule stands between two line feeds.
+        let text = reader.rest.strip_prefix(b"\n").ok_or(ZoneError::Damaged)?.strip_suffix(b"\n").ok_or(ZoneError::Damaged)?;
+        let text = std::str::from_utf8(text).map_err(|_| ZoneError::InvalidRule)?;
+        let rule = if text.is_empty() { None } else { Some(Rule::parse(text).ok_or(ZoneError::InvalidRule)?) };
+        Ok(Zone { changes, clocks, rule })
+    }
+
+    /// How clocks stand at a moment.
+    pub fn at(&self, moment: i64) -> Local<'_> {
+        // How many changes are not after the moment.
+        let mut low = 0;
+        let mut high = self.changes.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.changes.get(middle) {
+                Some(change) if change.0 <= moment => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        if let (true, Some(rule)) = (low == self.changes.len(), &self.rule) {
+            let (clock, is_summer) = rule.at(moment);
+            return Local { offset: clock.offset, is_summer, name: &clock.name };
+        }
+        // Before the first change the first clock holds.
+        let number = match low.checked_sub(1) {
+            Some(last) => self.changes.get(last).map_or(0, |change| change.1),
+            None => 0,
+        };
+        match self.clocks.get(number) {
+            Some(clock) => Local { offset: clock.offset, is_summer: clock.is_summer, name: &clock.name },
+            None => Local { offset: 0, is_summer: false, name: "" },
+        }
+    }
+
+    /// The moments at which clocks show a time, given as the seconds from 1970, 00:00, by the same clock.
+    pub fn moments_of(&self, shown: i64) -> Moments {
+        // No offset is a day, so a day before and a day after stand on both sides of a change near it.
+        let first = self.at(shown.saturating_sub(DAY)).offset;
+        let second = self.at(shown.saturating_add(DAY)).offset;
+        let early = shown.saturating_sub(first as i64);
+        let late = shown.saturating_sub(second as i64);
+        let is_early = self.at(early).offset == first;
+        let is_late = self.at(late).offset == second;
+        if first == second || (is_early && !is_late) {
+            return Moments::One(early);
+        }
+        if is_late && !is_early {
+            return Moments::One(late);
+        }
+        if is_early {
+            return Moments::Two(early.min(late), early.max(late));
+        }
+        Moments::None { before: early, after: late }
+    }
+
+    /// The first moment after this one from which `at` gives something else. None if none is known.
+    pub fn next_change(&self, moment: i64) -> Option<i64> {
+        let mut before = 0;
+        for &(time, number) in self.changes.as_slice() {
+            // A file can list a moment at which nothing changes.
+            if time > moment && !self.is_same(before, number) {
+                return Some(time);
+            }
+            before = number;
+        }
+        let rule = self.rule.as_ref()?;
+        // Until the last change that is listed, the rule says nothing.
+        let last = match self.changes.last() {
+            Some(last) => last.0.max(moment),
+            None => moment,
+        };
+        rule.next(last)
+    }
+
+    fn is_same(&self, one: usize, other: usize) -> bool {
+        match (self.clocks.get(one), self.clocks.get(other)) {
+            (Some(one), Some(other)) => {
+                one.offset == other.offset && one.is_summer == other.is_summer && one.name == other.name
+            }
+            _ => one == other,
+        }
+    }
+}
+
+const DAY: i64 = 86_400;
+
+/// The name that begins at a place and ends before a byte 0.
+fn name_at(names: &[u8], at: usize) -> Option<String> {
+    let mut out = String::new();
+    for &byte in names.get(at..)? {
+        if byte == 0 {
+            return Some(out);
+        }
+        if !byte.is_ascii_graphic() {
+            return None;
+        }
+        out.push(byte as char);
+    }
+    None
+}
